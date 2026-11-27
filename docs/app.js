@@ -3,8 +3,7 @@
 
 const SUPA_URL = 'https://rfhaghhpvpafuvjfnuju.supabase.co';
 const SUPA_KEY = 'sb_publishable_Ahf0vPqdV2NQRpQQ9p_8xA_xf4BiQ0V';   // chave pública (vai no app por natureza)
-const VAPID_PUBLICA = 'BJW_JpFid6g-76elJ7GlrZU9ZXHBZJ3U2eInkvJydHxqj6wqFmbB9EbQ2dHU_EDInh5-CBQwku-aHW2lC0s0CG4';
-const APP_VERSAO = '12';
+const APP_VERSAO = '13';
 
 // ---------- utilidades ----------
 const $ = s => document.querySelector(s);
@@ -128,11 +127,32 @@ async function agir(fn, okMsg) {
   try { const r = await fn(); if (okMsg) toast(okMsg); return r ?? true; }
   catch (e) { toast(msgErro(e), {erro: true, ms: 8000}); await carregar(true); return false; }
 }
-async function pedirVerificacao(silencioso = false) {
-  await q(sb.from('settings').update({pedido_verificacao: new Date().toISOString()}).eq('user_id', usuario.id));
-  if (!silencioso) toast('Pedido enviado. A busca roda em alguns minutos e o app atualiza sozinho.', {ms: 7000});
+// Chama o robô (função no Supabase) para verificar agora os alertas desta pessoa.
+let verificando = false, repetir = null;
+async function verificarAgora(silencioso = false) {
+  if (verificando) return;
+  verificando = true; clearTimeout(repetir);
+  const faixa = $('#faixa');
+  faixa.hidden = false; faixa.textContent = 'Buscando no Enjoei…';
+  $('#btn-rodar').classList.add('gira');
+  try {
+    const {error} = await sb.functions.invoke('robo', {body: {}});
+    if (error) {
+      let msg = error.message, status = error.context?.status;
+      try { msg = (await error.context.json()).erro || msg; } catch {}
+      if (status === 429 || status === 409) repetir = setTimeout(() => verificarAgora(true), 25000);   // tenta de novo sozinho
+      if (!silencioso) toast(msgErro(msg), {erro: true});
+    } else {
+      await carregar(true);
+      if (!silencioso) toast('Atualizado!');
+    }
+  } catch (e) {
+    if (!silencioso) toast(msgErro(e), {erro: true});
+  } finally {
+    verificando = false; faixa.hidden = true; $('#btn-rodar').classList.remove('gira');
+  }
 }
-const rodarAgora = () => agir(() => pedirVerificacao());
+const rodarAgora = () => verificarAgora(false);
 
 function limparAlerta(a) {
   const nome = (a.nome || a.item || '').trim();
@@ -146,14 +166,14 @@ async function salvarAlerta(dados, original) {
   const a = limparAlerta(dados);
   if (original) await q(sb.from('alerts').update(a).eq('id', original.id));
   else await q(sb.from('alerts').insert(a));
-  await pedirVerificacao(true);
   await carregar(true);
-  toast(original ? 'Alerta atualizado. A busca roda em alguns minutos.' : 'Alerta criado. A primeira busca roda em alguns minutos.', {ms: 7000});
+  toast(original ? 'Alerta atualizado. Buscando anúncios…' : 'Alerta criado. Buscando anúncios…');
+  verificarAgora(true);
 }
 const alternarAlerta = a => agir(async () => {
   await q(sb.from('alerts').update({ativo: !a.ativo}).eq('id', a.id));
-  if (!a.ativo) await pedirVerificacao(true);
   await carregar(true);
+  if (!a.ativo) verificarAgora(true);
 });
 async function excluirAlerta(a) {
   if (!confirm(`Excluir o alerta "${a.nome}"?`)) return;
@@ -175,8 +195,8 @@ async function acompanhar(p) {
   if (S.watch.some(w => w.product_id === p.id)) return;
   await agir(async () => {
     await q(sb.from('watch').insert({product_id: p.id, path: p.path || null, title: p.title || null, photo: p.photo || null}));
-    await pedirVerificacao(true);
     await carregar(true);
+    verificarAgora(true);
   }, 'Acompanhando preço e disponibilidade.');
 }
 async function acompanharLink(t) {
@@ -188,9 +208,9 @@ async function acompanharLink(t) {
 const pararAcompanhar = w => agir(async () => { await q(sb.from('watch').delete().eq('product_id', w.product_id).eq('user_id', usuario.id)); await carregar(true); });
 async function definirAlvo(w, valor) {
   await q(sb.from('watch').update({alvo: valor}).eq('product_id', w.product_id).eq('user_id', usuario.id));
-  await pedirVerificacao(true);
   await carregar(true);
   if (valor != null) toast(`Aviso quando chegar a ${brl(valor)} ou menos.`);
+  verificarAgora(true);
 }
 async function descartar(p) {
   if (descartadosIds().has(p.id)) return;
@@ -235,6 +255,11 @@ async function marcarVistos(alerta) {
 // ---------- notificações push ----------
 const pushSuportado = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && location.protocol === 'https:';
 const b64ParaBytes = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); s += '='.repeat((4 - s.length % 4) % 4); return Uint8Array.from(atob(s), c => c.charCodeAt(0)); };
+async function chaveVapid() {
+  const r = await fetch(`${SUPA_URL}/functions/v1/robo?acao=vapid`);
+  if (!r.ok) throw new Error('Não consegui preparar as notificações. Tente de novo.');
+  return (await r.json()).publicKey;
+}
 async function inscricaoAtual() {
   if (!pushSuportado()) return null;
   const reg = await navigator.serviceWorker.ready;
@@ -248,7 +273,7 @@ async function ativarPush() {
   if (perm !== 'granted') throw new Error('Permissão de notificação negada. Libere nas configurações do navegador.');
   const reg = await navigator.serviceWorker.ready;
   const sub = (await reg.pushManager.getSubscription()) ||
-    await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64ParaBytes(VAPID_PUBLICA)});
+    await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64ParaBytes(await chaveVapid())});
   const j = sub.toJSON();
   await q(sb.from('push_subs').upsert({endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, aparelho: navigator.userAgent.slice(0, 200)}, {onConflict: 'endpoint'}));
   if (!S.settings?.avisar_push) await q(sb.from('settings').update({avisar_push: true}).eq('user_id', usuario.id));
@@ -505,7 +530,7 @@ function telaAjustes() {
       alterna('avisar_push', 'Notificação no celular ou computador'),
       alterna('avisar_email', 'E-mail com o resumo'),
       h('div', {style: 'margin-top:12px'}, pushBox, h('div', {style: 'margin-top:8px'}, pushBt)),
-      h('p', {}, 'A notificação precisa ser ativada em cada aparelho. A verificação roda a cada poucas horas, e você pode pedir uma agora pelo botão ', ic('refresh', 14), ' no topo.')),
+      h('p', {}, 'A notificação precisa ser ativada em cada aparelho. A verificação automática roda a cada 3 horas, e você pode pedir uma agora pelo botão ', ic('refresh', 14), ' no topo.')),
     h('div', {class: 'cartao'}, h('h3', {}, 'Instalar no celular'),
       h('p', {}, 'Android (Chrome): menu ⋮ → “Instalar app”. iPhone (Safari): Compartilhar → “Adicionar à Tela de Início”.'),
       conviteInstalar && h('button', {class: 'btn pri', onclick: async () => { conviteInstalar.prompt(); conviteInstalar = null; desenhar(); }}, 'Instalar agora')),
@@ -618,6 +643,12 @@ setInterval(() => { if (usuario && !document.hidden) $('#status').textContent = 
 if ('serviceWorker' in navigator) {
   if (location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   else navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+}
+
+if (/error_description=/.test(location.hash)) {
+  const m = decodeURIComponent((location.hash.match(/error_description=([^&]+)/) || [])[1] || '').replace(/\+/g, ' ');
+  history.replaceState(null, '', location.pathname);
+  setTimeout(() => toast(/expired|invalid/i.test(m) ? 'O link do e-mail venceu ou já foi usado. Peça um código novo.' : 'Não foi possível entrar: ' + m, {erro: true, ms: 10000}), 500);
 }
 
 sb.auth.onAuthStateChange((evento, sessao) => {
