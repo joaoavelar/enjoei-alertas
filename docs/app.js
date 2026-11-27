@@ -3,7 +3,7 @@
 
 const SUPA_URL = 'https://rfhaghhpvpafuvjfnuju.supabase.co';
 const SUPA_KEY = 'sb_publishable_Ahf0vPqdV2NQRpQQ9p_8xA_xf4BiQ0V';   // chave pública (vai no app por natureza)
-const APP_VERSAO = '13';
+const APP_VERSAO = '15';
 
 // ---------- utilidades ----------
 const $ = s => document.querySelector(s);
@@ -69,6 +69,11 @@ function msgErro(e) {
   if (/Cadastros temporariamente encerrados|saving new user/i.test(m)) return 'Novos cadastros estão temporariamente encerrados.';
   if (/rate limit|too many|security purposes/i.test(m)) return 'Muitas tentativas. Aguarde um minuto e tente de novo.';
   if (/Token has expired|invalid/i.test(m) && /otp|token/i.test(m)) return 'Código inválido ou vencido. Peça um novo.';
+  if (/Invalid login credentials/i.test(m)) return 'E-mail ou senha incorretos. Se você ainda não tem senha, use “Esqueci a senha / criar senha”.';
+  if (/Email not confirmed/i.test(m)) return 'Confirme seu e-mail pelo link que enviamos e tente de novo.';
+  if (/User already registered/i.test(m)) return 'Já existe conta com esse e-mail. Entre ou use “Esqueci a senha / criar senha”.';
+  if (/Password should be|weak password/i.test(m)) return 'Senha fraca: use pelo menos 6 caracteres, misturando letras e números.';
+  if (/Signups not allowed|signup.*disabled/i.test(m)) return 'Novos cadastros estão temporariamente encerrados.';
   if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return 'Sem conexão com o servidor. Verifique a internet.';
   return m;
 }
@@ -538,55 +543,94 @@ function telaAjustes() {
       h('p', {}, 'Conectado como ', h('b', {style: 'color:var(--txt)'}, usuario?.email || '')),
       h('div', {class: 'folha-bt', style: 'justify-content:flex-start;margin:0;flex-wrap:wrap'},
         h('button', {class: 'btn', onclick: () => carregar()}, 'Recarregar dados'),
+        h('button', {class: 'btn', onclick: () => pedirNovaSenha('Definir ou trocar a senha')}, 'Definir senha'),
         h('button', {class: 'btn', onclick: sair}, 'Sair'),
         h('a', {class: 'btn fantasma', href: 'privacidade.html'}, 'Privacidade'),
         h('button', {class: 'btn perigo', onclick: excluirConta}, 'Excluir minha conta'))));
 }
 
 // ---------- login ----------
-function telaLogin(etapa = 'email', email = '') {
+// Entrada com e-mail e senha: funciona no app instalado (o link do e-mail abre no navegador, não no app).
+// O link por e-mail fica como alternativa e serve para confirmar o cadastro e criar/trocar a senha.
+const VOLTA = () => location.origin + location.pathname;
+function telaLogin(modo = 'entrar', email = '', aviso = '') {
   const main = $('#conteudo');
   $('#abas').hidden = true; $('#btn-rodar').hidden = true; $('#status').textContent = '';
   const erro = h('div', {class: 'sub', style: 'color:var(--verm);min-height:1.3em;margin-top:8px'});
-  if (etapa === 'email') {
-    const campo = h('input', {type: 'email', placeholder: 'seu@email.com', autocomplete: 'email', required: true, value: email, 'aria-label': 'E-mail'});
+  const ok = aviso ? h('div', {class: 'aviso-login'}, aviso) : null;
+  const campoEmail = h('input', {type: 'email', placeholder: 'seu@email.com', autocomplete: 'email', required: true, value: email, 'aria-label': 'E-mail'});
+  const senha = (ph, ac) => h('input', {type: 'password', placeholder: ph, autocomplete: ac, required: true, minlength: '6', 'aria-label': ph});
+  const botao = t => h('button', {class: 'btn pri', style: 'width:100%;justify-content:center;margin-top:14px'}, t);
+  const link = (t, m) => h('button', {type: 'button', class: 'btn fantasma', style: 'padding:6px 4px', onclick: () => telaLogin(m, campoEmail.value.trim())}, t);
+  const em = () => campoEmail.value.trim().toLowerCase();
+  const cabeca = (titulo, sub) => [h('div', {class: 'logo-grande', 'aria-hidden': 'true'}), h('h2', {}, titulo), sub && h('p', {class: 'sub'}, sub), ok];
+  const rodape = h('p', {class: 'sub', style: 'margin-top:18px'}, 'Projeto independente, sem vínculo com o Enjoei.');
+  const envia = (bt, fn) => async ev => {
+    ev.preventDefault(); erro.textContent = ''; bt.disabled = true;
+    try { await fn(); } catch (e) { erro.textContent = msgErro(e); } finally { bt.disabled = false; }
+  };
+  let conteudo;
+  if (modo === 'criar') {
+    const s1 = senha('Senha (mínimo 6 caracteres)', 'new-password'), s2 = senha('Repita a senha', 'new-password'), bt = botao('Criar conta');
     const aceite = h('input', {type: 'checkbox', style: 'width:auto', required: true});
-    const bt = h('button', {class: 'btn pri', style: 'width:100%;justify-content:center;margin-top:14px'}, 'Receber código por e-mail');
-    main.replaceChildren(h('div', {class: 'login'},
-      h('div', {class: 'logo-grande', 'aria-hidden': 'true'}),
-      h('h2', {}, 'Alertas para o seu garimpo'),
-      h('p', {class: 'sub'}, 'Diga o que procura e seja avisado quando aparecer anúncio novo, queda de preço ou peça vendida no Enjoei.'),
-      h('form', {onsubmit: async ev => {
-        ev.preventDefault(); erro.textContent = ''; bt.disabled = true;
-        const em = campo.value.trim().toLowerCase();
-        const {error} = await sb.auth.signInWithOtp({email: em, options: {shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname}});
-        bt.disabled = false;
-        if (error) { erro.textContent = msgErro(error); return; }
-        telaLogin('codigo', em);
-      }},
-        h('label', {}, 'E-mail', campo),
+    conteudo = [...cabeca('Criar conta', 'Depois de criar, confirme pelo link que chega no e-mail (pode abrir em qualquer navegador) e entre com sua senha.'),
+      h('form', {onsubmit: envia(bt, async () => {
+        if (s1.value !== s2.value) throw new Error('As senhas não são iguais.');
+        const {data, error} = await sb.auth.signUp({email: em(), password: s1.value, options: {emailRedirectTo: VOLTA()}});
+        if (error) throw error;
+        if (!data.session) telaLogin('entrar', em(), 'Enviamos um link de confirmação para o seu e-mail. Confirme e depois entre aqui com sua senha. Se você já tinha conta, use “Esqueci a senha / criar senha”.');
+      })}, h('label', {}, 'E-mail', campoEmail), h('label', {style: 'margin-top:10px'}, 'Senha', s1), h('label', {style: 'margin-top:10px'}, 'Repita a senha', s2),
         h('label', {style: 'flex-direction:row;align-items:flex-start;gap:8px;margin-top:12px;font-weight:500'}, aceite,
           h('span', {}, 'Li e aceito a ', h('a', {href: 'privacidade.html', target: '_blank'}, 'política de privacidade'), '.')),
         bt, erro),
-      h('p', {class: 'sub', style: 'margin-top:18px'}, 'Projeto independente, sem vínculo com o Enjoei.')));
-    campo.focus();
+      h('div', {style: 'margin-top:10px'}, link('Já tenho conta', 'entrar')), rodape];
+  } else if (modo === 'senha') {
+    const bt = botao('Enviar link para criar senha');
+    conteudo = [...cabeca('Criar ou trocar a senha', 'Enviamos um link para o seu e-mail. Ao abrir (em qualquer navegador), você escolhe a senha. Depois entre no app com ela.'),
+      h('form', {onsubmit: envia(bt, async () => {
+        const {error} = await sb.auth.resetPasswordForEmail(em(), {redirectTo: VOLTA()});
+        if (error) throw error;
+        telaLogin('entrar', em(), 'Link enviado. Abra o e-mail, escolha sua senha e depois entre aqui.');
+      })}, h('label', {}, 'E-mail', campoEmail), bt, erro),
+      h('div', {style: 'margin-top:10px'}, link('Voltar', 'entrar')), rodape];
+  } else if (modo === 'link') {
+    const bt = botao('Enviar link de acesso');
+    conteudo = [...cabeca('Entrar com link', 'Funciona quando você abre o link neste mesmo navegador. No app instalado na tela inicial, prefira entrar com senha.'),
+      h('form', {onsubmit: envia(bt, async () => {
+        const {error} = await sb.auth.signInWithOtp({email: em(), options: {shouldCreateUser: false, emailRedirectTo: VOLTA()}});
+        if (error) throw error;
+        telaLogin('entrar', em(), 'Link enviado. Abra o e-mail neste mesmo aparelho e navegador.');
+      })}, h('label', {}, 'E-mail', campoEmail), bt, erro),
+      h('div', {style: 'margin-top:10px'}, link('Voltar', 'entrar')), rodape];
   } else {
-    const campo = h('input', {inputmode: 'numeric', autocomplete: 'one-time-code', placeholder: '000000', maxlength: '10', 'aria-label': 'Código', style: 'font-size:24px;letter-spacing:.3em;text-align:center'});
-    const bt = h('button', {class: 'btn pri', style: 'width:100%;justify-content:center;margin-top:14px'}, 'Entrar');
-    main.replaceChildren(h('div', {class: 'login'},
-      h('div', {class: 'logo-grande', 'aria-hidden': 'true'}),
-      h('h2', {}, 'Confira seu e-mail'),
-      h('p', {class: 'sub'}, `Enviamos um código para ${email}. Digite abaixo, ou toque no link do e-mail neste mesmo aparelho.`),
-      h('form', {onsubmit: async ev => {
-        ev.preventDefault(); erro.textContent = ''; bt.disabled = true;
-        const {error} = await sb.auth.verifyOtp({email, token: campo.value.replace(/\D/g, ''), type: 'email'});
-        bt.disabled = false;
-        if (error) erro.textContent = msgErro(error);
-      }}, h('label', {}, 'Código', campo), bt, erro),
-      h('button', {class: 'btn fantasma', style: 'margin-top:10px', onclick: () => telaLogin('email', email)}, 'Usar outro e-mail')));
-    campo.focus();
+    const s = senha('Senha', 'current-password'), bt = botao('Entrar');
+    conteudo = [...cabeca('Alertas para o seu garimpo', 'Diga o que procura e seja avisado quando aparecer anúncio novo, queda de preço ou peça vendida no Enjoei.'),
+      h('form', {onsubmit: envia(bt, async () => {
+        const {error} = await sb.auth.signInWithPassword({email: em(), password: s.value});
+        if (error) throw error;
+      })}, h('label', {}, 'E-mail', campoEmail), h('label', {style: 'margin-top:10px'}, 'Senha', s), bt, erro),
+      h('div', {style: 'display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:10px'}, link('Criar conta', 'criar'), link('Esqueci a senha / criar senha', 'senha'), link('Entrar com link por e-mail', 'link')),
+      rodape];
   }
+  main.replaceChildren(h('div', {class: 'login'}, conteudo));
+  (email ? main.querySelector('input[type=password]') : campoEmail)?.focus();
 }
+
+// Escolher a senha: depois do link "criar/trocar senha" ou pelo menu Ajustes.
+function pedirNovaSenha(titulo = 'Escolha sua senha') {
+  folha(titulo, [{nome: 'senha', rotulo: 'Nova senha (mínimo 6 caracteres)', cheio: true}, {nome: 'senha2', rotulo: 'Repita a senha', cheio: true}], {
+    ok: 'Salvar senha',
+    onOk: async v => {
+      if ((v.senha || '').length < 6) throw new Error('A senha precisa ter pelo menos 6 caracteres.');
+      if (v.senha !== v.senha2) throw new Error('As senhas não são iguais.');
+      const {error} = await sb.auth.updateUser({password: v.senha});
+      if (error) throw error;
+      toast('Senha salva. Use-a para entrar no app nos outros aparelhos.', {ms: 7000});
+    },
+  });
+  for (const i of document.querySelectorAll('#folha-form input')) { i.type = 'password'; i.autocomplete = 'new-password'; }
+}
+
 async function sair() {
   await desativarPush().catch(() => {});
   await sb.auth.signOut();
@@ -653,11 +697,12 @@ if (/error_description=/.test(location.hash)) {
 
 sb.auth.onAuthStateChange((evento, sessao) => {
   const novo = sessao?.user || null;
+  if (evento === 'PASSWORD_RECOVERY') setTimeout(() => pedirNovaSenha(), 600);   // veio do link de criar/trocar senha
   if (novo && novo.id === usuario?.id) { usuario = novo; return; }   // só renovação do token
   usuario = novo;
   carregado = false;
   if (!usuario) { if (canal) sb.removeChannel(canal); canal = null; telaLogin(); return; }
-  if (location.hash.includes('access_token')) history.replaceState(null, '', location.pathname);
+  if (/access_token|type=/.test(location.hash)) history.replaceState(null, '', location.pathname);
   tab = ABAS.some(a => a[0] === location.hash.slice(1)) ? location.hash.slice(1) : 'inicio';
   desenhar();
   setTimeout(async () => { await carregar(); ouvirMudancas(); }, 0);

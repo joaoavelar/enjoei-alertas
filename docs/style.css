@@ -176,3 +176,5 @@ dialog[open]{display:flex;align-items:flex-end;justify-content:center}
 .login h2{font-size:22px;margin:14px 0 6px}
 .login a{color:var(--rosa)}
 .logo-grande{width:64px;height:64px;border-radius:18px;background:url(icons/icon-192.png) center/cover}
+
+.aviso-login{background:var(--verde-bg);color:var(--verde);border-radius:12px;padding:10px 12px;font-size:14px;margin-top:10px;font-weight:600}
